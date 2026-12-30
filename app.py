@@ -55,7 +55,7 @@ st.markdown("""
         background: linear-gradient(135deg, #090d18 0%, #111827 55%, #151126 100%);
         color: #f4f4f5;
     }
-    .block-container { padding-top: 1.6rem; max-width: 1450px; }
+    .block-container { padding-top: 1.6rem; max-width: 1500px; padding-left: 2rem; padding-right: 2rem; }
     .hero {
         padding: 2rem 2.2rem;
         border: 1px solid rgba(255,255,255,.10);
@@ -75,7 +75,15 @@ st.markdown("""
     .movie-title { font-size: 1rem; font-weight: 700; margin: .55rem 0 .2rem; }
     .movie-meta { font-size: .78rem; color: #a5b4c8; }
     .movie-overview { font-size: .82rem; color: #cbd5e1; }
-    div[data-testid="stImage"] img { border-radius: 10px; }
+    div[data-testid="stImage"] img { border-radius: 12px; object-fit: cover; }
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        background: rgba(15,23,42,.58);
+        border-color: rgba(148,163,184,.20);
+        border-radius: 16px;
+    }
+    @media (max-width: 768px) {
+        .block-container { padding-left: 1rem; padding-right: 1rem; }
+    }
     section[data-testid="stSidebar"] {
         background: rgba(10,15,28,.96);
         border-right: 1px solid rgba(255,255,255,.08);
@@ -175,7 +183,10 @@ year_col = first_matching_column(
 )
 tmdb_id_col = first_matching_column(
     movies, TMDB_ID_COLUMN,
-    ["tmdb_id", "tmdb_movie_id", "movie_tmdb_id"]
+    ["tmdb_id", "tmdbid", "tmdb_movie_id", "movie_tmdb_id", "themoviedb_id"]
+)
+rating_col = first_matching_column(
+    movies, None, ["vote_average", "rating", "imdb_rating", "average_rating"]
 )
 
 if title_col is None:
@@ -284,65 +295,130 @@ def get_similar_titles(selected_title, data, frame):
     return []
 
 # ------------------------------------------------------------
-# 6. TMDB trailer lookup
+# 6. TMDB poster and trailer lookup
 # ------------------------------------------------------------
+TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
+
+
 def tmdb_headers():
-    return {"Authorization": f"Bearer {TMDB_TOKEN}", "accept": "application/json"}
+    return {
+        "Authorization": f"Bearer {TMDB_TOKEN}",
+        "accept": "application/json",
+    }
+
+
+def clean_tmdb_id(value):
+    """Convert numeric TMDB IDs stored as int, float, or text to an integer."""
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+        number = int(float(str(value).strip()))
+        return number if number > 0 else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def search_tmdb_movie_id(title):
-    """Find a TMDB movie ID by title if the dataset does not contain one."""
-    if not TMDB_TOKEN or not title:
-        return None
+def get_tmdb_movie_info(title, movie_id=None, year=""):
+    """Fetch TMDB movie data by ID, or search by title when no ID is available."""
+    if not TMDB_TOKEN:
+        return {}
+
+    movie_id = clean_tmdb_id(movie_id)
+    if movie_id:
+        try:
+            response = requests.get(
+                f"https://api.themoviedb.org/3/movie/{movie_id}",
+                headers=tmdb_headers(),
+                params={"language": "en-US"},
+                timeout=15,
+            )
+            if response.ok:
+                data = response.json()
+                if isinstance(data, dict) and data.get("id"):
+                    return data
+        except (requests.RequestException, ValueError, TypeError):
+            pass
+
+    if not title or not str(title).strip():
+        return {}
+
+    params = {
+        "query": str(title).strip(),
+        "include_adult": "false",
+        "language": "en-US",
+        "page": 1,
+    }
+    if year:
+        match = re.search(r"(19|20)\d{2}", str(year))
+        if match:
+            params["year"] = match.group(0)
+
     try:
         response = requests.get(
             "https://api.themoviedb.org/3/search/movie",
             headers=tmdb_headers(),
-            params={"query": str(title), "include_adult": "false", "language": "en-US", "page": 1},
-            timeout=12,
+            params=params,
+            timeout=15,
         )
         response.raise_for_status()
         results = response.json().get("results", [])
         if not results:
-            return None
-        exact = [r for r in results if str(r.get("title", "")).casefold() == str(title).casefold()]
-        return (exact[0] if exact else results[0]).get("id")
+            return {}
+
+        wanted = str(title).strip().casefold()
+        exact = [
+            item for item in results
+            if str(item.get("title", "")).strip().casefold() == wanted
+        ]
+        candidates = exact or results
+        if year:
+            year_match = re.search(r"(19|20)\d{2}", str(year))
+            if year_match:
+                same_year = [
+                    item for item in candidates
+                    if str(item.get("release_date", "")).startswith(year_match.group(0))
+                ]
+                if same_year:
+                    candidates = same_year
+        return candidates[0] if candidates else {}
     except (requests.RequestException, ValueError, TypeError):
-        return None
+        return {}
+
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def get_movie_trailer(movie_id):
-    """Return the best available YouTube trailer/teaser/clip for a TMDB movie."""
-    if not TMDB_TOKEN or movie_id is None:
+def get_movie_trailer(movie_id, title="", year=""):
+    """Return the best available YouTube trailer/teaser/clip key."""
+    if not TMDB_TOKEN:
+        return None
+
+    resolved_id = clean_tmdb_id(movie_id)
+    if not resolved_id:
+        info = get_tmdb_movie_info(title, None, year)
+        resolved_id = clean_tmdb_id(info.get("id"))
+
+    if not resolved_id:
         return None
 
     try:
-        if pd.isna(movie_id):
-            return None
-
-        numeric_id = int(float(movie_id))
-        url = f"https://api.themoviedb.org/3/movie/{numeric_id}/videos"
-
-        # English results are preferred; an unfiltered request is the fallback.
         for params in ({"language": "en-US"}, {}):
             response = requests.get(
-                url,
+                f"https://api.themoviedb.org/3/movie/{resolved_id}/videos",
                 headers=tmdb_headers(),
                 params=params,
                 timeout=15,
             )
             response.raise_for_status()
             videos = response.json().get("results", [])
-
             youtube_videos = [
                 video for video in videos
                 if video.get("site") == "YouTube"
                 and video.get("key")
                 and video.get("type") in {"Trailer", "Teaser", "Clip"}
             ]
-
             if youtube_videos:
-                # Prefer official trailers, then other trailers, teasers, and clips.
                 youtube_videos.sort(
                     key=lambda video: (
                         video.get("type") != "Trailer",
@@ -350,42 +426,21 @@ def get_movie_trailer(movie_id):
                     )
                 )
                 return youtube_videos[0]["key"]
-
+    except (requests.RequestException, ValueError, TypeError):
         return None
 
-    except (requests.RequestException, ValueError, TypeError, OverflowError) as error:
-        print(f"TMDB trailer lookup failed for movie ID {movie_id}: {error}")
-        return None
+    return None
 
-def trailer_id_for_row(row):
-    if tmdb_id_col is not None:
-        value = row.get(tmdb_id_col)
-        if pd.notna(value):
-            try:
-                return int(float(value))
-            except (ValueError, TypeError, OverflowError):
-                pass
-    return search_tmdb_movie_id(row.get(title_col, ""))
+
+def row_tmdb_id(row):
+    if tmdb_id_col is None:
+        return None
+    return clean_tmdb_id(row.get(tmdb_id_col))
+
 
 # ------------------------------------------------------------
 # 6. Movie card renderer
 # ------------------------------------------------------------
-def poster_value(row):
-    if poster_col is None:
-        return None
-    value = row.get(poster_col)
-    if pd.isna(value):
-        return None
-    value = str(value).strip()
-    if not value:
-        return None
-    if value.startswith("//"):
-        value = "https:" + value
-    # TMDB poster paths are sometimes stored as /xyz.jpg.
-    if value.startswith("/") and "://" not in value:
-        value = "https://image.tmdb.org/t/p/w500" + value
-    return value
-
 def display_year(row):
     if year_col is None:
         return ""
@@ -396,50 +451,106 @@ def display_year(row):
     match = re.search(r"(19|20)\d{2}", value)
     return match.group(0) if match else value[:4]
 
+
+def safe_text(value, default=""):
+    if value is None:
+        return default
+    try:
+        if pd.isna(value):
+            return default
+    except (TypeError, ValueError):
+        pass
+    value = str(value).strip()
+    return default if value.lower() in {"nan", "none", "null"} else value
+
+
+def poster_value(row):
+    """Use the dataset poster first, then fall back to a TMDB title/ID lookup."""
+    value = row.get(poster_col) if poster_col else None
+    if value is not None and not pd.isna(value):
+        value = str(value).strip()
+        if value and value.lower() not in {"nan", "none", "null"}:
+            if value.startswith("//"):
+                return "https:" + value
+            if value.startswith("/") and "://" not in value:
+                return TMDB_IMAGE_BASE + value
+            if value.startswith(("http://", "https://")):
+                return value
+
+    if not TMDB_TOKEN:
+        return None
+
+    title = safe_text(row.get(title_col))
+    info = get_tmdb_movie_info(title, row_tmdb_id(row), display_year(row))
+    poster_path = info.get("poster_path") if isinstance(info, dict) else None
+    return TMDB_IMAGE_BASE + poster_path if poster_path else None
+
+
 def render_movie_grid(frame, max_items=24):
     if frame.empty:
         st.warning("No movies match the selected filters. Try another genre combination.")
         return
 
     frame = frame.head(max_items)
-    columns = st.columns(4)
-    for index, (_, row) in enumerate(frame.iterrows()):
-        with columns[index % 4]:
-            poster = poster_value(row)
-            if poster:
-                st.image(poster, use_container_width=True)
-            else:
-                st.markdown(
-                    "<div style='height:245px;border-radius:10px;background:#263244;"
-                    "display:flex;align-items:center;justify-content:center;color:#94a3b8'>"
-                    "🎬 No poster</div>",
-                    unsafe_allow_html=True
-                )
-            st.markdown(f"<div class='movie-title'>{row[title_col]}</div>", unsafe_allow_html=True)
-            genres = ", ".join(row["_genres_list"][:3]) or "Genre not available"
-            year = display_year(row)
-            meta = f"{year} · {genres}" if year else genres
-            st.markdown(f"<div class='movie-meta'>{meta}</div>", unsafe_allow_html=True)
-            if overview_col:
-                overview = str(row.get(overview_col, "") or "")
-                if overview and overview.lower() != "nan":
-                    st.caption(overview[:150] + ("..." if len(overview) > 150 else ""))
+    columns = st.columns(3, gap="large")
 
-            # Fetch a trailer only when the user opens this panel.
-            with st.expander("🎬 Watch trailer", expanded=False):
-                if not TMDB_TOKEN:
-                    st.info("Add TMDB_BEARER_TOKEN to .streamlit/secrets.toml to enable trailers.")
+    for index, (_, row) in enumerate(frame.iterrows()):
+        with columns[index % 3]:
+            with st.container(border=True):
+                poster = poster_value(row)
+                if poster:
+                    st.image(poster, use_container_width=True)
                 else:
-                    movie_id = trailer_id_for_row(row)
-                    trailer_key = get_movie_trailer(movie_id) if movie_id else None
-                    if trailer_key:
-                        st.video(f"https://www.youtube.com/watch?v={trailer_key}")
-                        st.caption("Video provided by YouTube via TMDB.")
+                    st.markdown(
+                        """
+                        <div style="height:300px;width:100%;border-radius:12px;
+                        background:linear-gradient(145deg,#263244,#111827);
+                        display:flex;align-items:center;justify-content:center;
+                        color:#cbd5e1;font-size:1.1rem;font-weight:600;">
+                        🎬 Poster unavailable</div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                title = safe_text(row.get(title_col), "Untitled movie")
+                st.markdown(f"### {title}")
+
+                genres = ", ".join(row["_genres_list"][:3]) or "Genre not available"
+                year = display_year(row)
+                st.caption(" · ".join(part for part in [year, genres] if part))
+
+                if rating_col:
+                    rating = safe_text(row.get(rating_col))
+                    if rating:
+                        st.caption(f"⭐ Rating: {rating}")
+
+                if overview_col:
+                    overview = safe_text(row.get(overview_col))
+                    if overview:
+                        st.write(overview[:260] + ("…" if len(overview) > 260 else ""))
                     else:
-                        st.info(
-                            "TMDB did not return a YouTube trailer, teaser, or clip "
-                            "for this movie."
+                        st.caption("No movie description available.")
+
+                with st.expander("▶ Watch trailer", expanded=False):
+                    if not TMDB_TOKEN:
+                        st.warning(
+                            "TMDB features are disabled. Add TMDB_BEARER_TOKEN "
+                            "under Render → Environment."
                         )
+                    else:
+                        with st.spinner("Looking for an available trailer…"):
+                            trailer_key = get_movie_trailer(
+                                row_tmdb_id(row), title, year
+                            )
+                        if trailer_key:
+                            st.video(f"https://www.youtube.com/watch?v={trailer_key}")
+                            st.caption("Video provided by YouTube via TMDB.")
+                        else:
+                            st.info(
+                                "TMDB did not return a YouTube trailer for this movie. "
+                                "Some movies do not have a publicly listed trailer."
+                            )
+
 
 # ------------------------------------------------------------
 # 7. Header and sidebar filters
