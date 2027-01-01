@@ -190,7 +190,7 @@ def get_trailer(movie_id):
 # --------------------------------------------------
 
 def render_trailer(video_key):
-    """Display a larger responsive YouTube trailer player."""
+    """Display a large responsive trailer player inside Reelvibe."""
 
     if not video_key:
         st.info("No trailer available.")
@@ -200,15 +200,15 @@ def render_trailer(video_key):
     <div style="
         position: relative;
         width: 100%;
-        max-width: 1000px;
-        margin: 10px auto;
-        padding-bottom: 56.25%;
-        height: 0;
+        max-width: 1400px;
+        margin: 15px auto;
+        aspect-ratio: 16 / 9;
         overflow: hidden;
-        border-radius: 12px;
+        border-radius: 16px;
+        background: #000;
     ">
         <iframe
-            src="https://www.youtube-nocookie.com/embed/{video_key}"
+            src="https://www.youtube-nocookie.com/embed/{video_key}?rel=0"
             title="Movie Trailer"
             style="
                 position: absolute;
@@ -216,12 +216,10 @@ def render_trailer(video_key):
                 left: 0;
                 width: 100%;
                 height: 100%;
-                border: 0;
-                border-radius: 12px;
+                border: none;
             "
             allow="accelerometer; autoplay; clipboard-write;
-                   encrypted-media; gyroscope; picture-in-picture;
-                   web-share"
+                   encrypted-media; gyroscope; picture-in-picture"
             allowfullscreen>
         </iframe>
     </div>
@@ -229,7 +227,7 @@ def render_trailer(video_key):
 
     st.components.v1.html(
         trailer_html,
-        height=560,
+        height=820,
         scrolling=False
     )
 
