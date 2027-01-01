@@ -8,7 +8,7 @@ import joblib
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
-FEATURES_PATH = PROJECT_DIR / "dataset" / "processed" / "movie_features_poster_repaired.csv"
+FEATURES_PATH = PROJECT_DIR / "dataset" / "processed" / "movie_features_poster_repaired.zip"
 MATRIX_PATH = PROJECT_DIR / "models" / "movie_tfidf_matrix.npz"
 RECOMMENDER_PATH = PROJECT_DIR / "models" / "content_recommender.joblib"
 
@@ -20,7 +20,7 @@ for path in [FEATURES_PATH, MATRIX_PATH, RECOMMENDER_PATH]:
     if not path.exists():
         raise FileNotFoundError(f"Required file not found: {path}")
 
-movies = pd.read_csv(FEATURES_PATH, low_memory=False)
+movies = pd.read_csv(FEATURES_PATH,compression="zip",low_memory=False)
 tfidf_matrix = sparse.load_npz(MATRIX_PATH).tocsr()
 recommender = joblib.load(RECOMMENDER_PATH)
 
