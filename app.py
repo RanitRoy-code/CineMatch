@@ -186,25 +186,26 @@ def get_trailer(movie_id):
 
 
 # --------------------------------------------------
-# LARGE RESPONSIVE TRAILER PLAYER
+# LARGE TRAILER DIALOG
 # --------------------------------------------------
 
-def render_trailer(video_key):
-    """Display a large responsive trailer player inside Reelvibe."""
+@st.dialog("🎬 Watch trailer", width="large")
+def show_trailer_dialog(video_key, movie_title="Movie Trailer"):
+    """Play a movie trailer in a large dialog without leaving Reelvibe."""
 
     if not video_key:
         st.info("No trailer available.")
         return
 
+    st.markdown(f"### {movie_title}")
+
     trailer_html = f"""
     <div style="
-        position: relative;
         width: 100%;
-        max-width: 1400px;
-        margin: 15px auto;
         aspect-ratio: 16 / 9;
+        position: relative;
         overflow: hidden;
-        border-radius: 16px;
+        border-radius: 14px;
         background: #000;
     ">
         <iframe
@@ -212,22 +213,24 @@ def render_trailer(video_key):
             title="Movie Trailer"
             style="
                 position: absolute;
-                top: 0;
-                left: 0;
+                inset: 0;
                 width: 100%;
                 height: 100%;
-                border: none;
+                border: 0;
             "
             allow="accelerometer; autoplay; clipboard-write;
-                   encrypted-media; gyroscope; picture-in-picture"
+                   encrypted-media; gyroscope; picture-in-picture;
+                   web-share"
             allowfullscreen>
         </iframe>
     </div>
     """
 
+    # The component height is kept close to the 16:9 player height.
+    # This avoids the large blank area below the video.
     st.components.v1.html(
         trailer_html,
-        height=820,
+        height=520,
         scrolling=False
     )
 
@@ -354,22 +357,22 @@ def render_movies(frame, columns_count=4):
 
             movie_id = row.get("id", "")
 
-            with st.expander("🎬 Watch trailer"):
+            if st.button(
+                "▶ Watch trailer",
+                key=f"local_trailer_{movie_id}_{index}",
+                use_container_width=True
+            ):
 
                 if not TMDB_TOKEN:
-
                     st.info(
                         "Configure TMDB_BEARER_TOKEN "
                         "to enable trailer lookup."
                     )
-
                 else:
-
                     trailer = get_trailer(movie_id)
 
                     if trailer:
-                        render_trailer(trailer)
-
+                        show_trailer_dialog(trailer, title)
                     else:
                         st.info(
                             "No YouTube trailer is available "
@@ -659,18 +662,22 @@ if search_submitted:
                                         or "No overview available."
                                     )
 
-                            with st.expander("🎬 Watch trailer"):
+                            if st.button(
+                                "▶ Watch trailer",
+                                key=f"tmdb_trailer_{result.get('id')}_{result_index}",
+                                use_container_width=True
+                            ):
 
                                 trailer_key = get_trailer(
                                     result.get("id")
                                 )
 
                                 if trailer_key:
-
-                                    render_trailer(trailer_key)
-
+                                    show_trailer_dialog(
+                                        trailer_key,
+                                        tmdb_title
+                                    )
                                 else:
-
                                     st.info(
                                         "No YouTube trailer is available "
                                         "for this movie on TMDB."
