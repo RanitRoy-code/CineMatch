@@ -490,6 +490,20 @@ st.caption(
     "If the title is not found, it automatically searches TMDB."
 )
 
+# Keep search results in session state so they survive Streamlit reruns
+# caused by clicking a movie's Watch Trailer button.
+if "movie_search_query" not in st.session_state:
+    st.session_state.movie_search_query = ""
+
+if "movie_search_type" not in st.session_state:
+    st.session_state.movie_search_type = None
+
+if "movie_search_local_results" not in st.session_state:
+    st.session_state.movie_search_local_results = None
+
+if "movie_search_tmdb_results" not in st.session_state:
+    st.session_state.movie_search_tmdb_results = []
+
 with st.form("unified_movie_search_form"):
 
     movie_query = st.text_input(
@@ -503,6 +517,12 @@ with st.form("unified_movie_search_form"):
 if search_submitted:
 
     query = movie_query.strip()
+
+    # Clear previous results before processing a new search.
+    st.session_state.movie_search_query = query
+    st.session_state.movie_search_type = None
+    st.session_state.movie_search_local_results = None
+    st.session_state.movie_search_tmdb_results = []
 
     if not query:
 
@@ -521,167 +541,155 @@ if search_submitted:
 
         if not local_matches.empty:
 
-            st.success(
-                "Movie found in Reelvibe's local dataset."
-            )
+            st.session_state.movie_search_type = "local"
+            st.session_state.movie_search_local_results = local_matches.head(12)
 
-            st.caption(
-                f"Found {len(local_matches)} local match(es). "
-                "Showing up to 12."
-            )
+        elif not TMDB_TOKEN:
 
-            render_movies(
-                local_matches.head(12),
-                columns_count=4
-            )
+            st.session_state.movie_search_type = "missing_token"
 
         else:
 
-            st.info(
-                "Movie not found in the local dataset. "
-                "Searching TMDB..."
-            )
+            with st.spinner("Searching TMDB..."):
+                tmdb_results = search_tmdb_movies(query)
 
-            if not TMDB_TOKEN:
+            st.session_state.movie_search_type = "tmdb"
+            st.session_state.movie_search_tmdb_results = tmdb_results[:6]
 
-                st.error(
-                    "TMDB fallback search requires TMDB_BEARER_TOKEN. "
-                    "Add it in Render Environment and redeploy."
-                )
 
-            else:
+# Render the saved search results on every rerun.
+search_type = st.session_state.movie_search_type
 
-                with st.spinner("Searching TMDB..."):
+if search_type == "local":
 
-                    tmdb_results = search_tmdb_movies(query)
+    local_matches = st.session_state.movie_search_local_results
 
-                if not tmdb_results:
+    st.success("Movie found in Reelvibe's local dataset.")
 
-                    st.warning(
-                        "No matching movie was found on TMDB either. "
-                        "Try another title."
+    st.caption(
+        f"Found {len(local_matches)} local match(es). "
+        "Showing up to 12."
+    )
+
+    render_movies(local_matches, columns_count=4)
+
+elif search_type == "missing_token":
+
+    st.error(
+        "TMDB fallback search requires TMDB_BEARER_TOKEN. "
+        "Add it in Render Environment and redeploy."
+    )
+
+elif search_type == "tmdb":
+
+    tmdb_results = st.session_state.movie_search_tmdb_results
+
+    if not tmdb_results:
+
+        st.warning(
+            "No matching movie was found on TMDB either. "
+            "Try another title."
+        )
+
+    else:
+
+        st.success(
+            "Movie not found locally. "
+            "Here are the TMDB results."
+        )
+
+        st.caption(
+            f"Found {len(tmdb_results)} TMDB result(s). "
+            "Showing up to 6."
+        )
+
+        tmdb_columns = st.columns(3)
+
+        for result_index, result in enumerate(tmdb_results):
+
+            with tmdb_columns[result_index % 3]:
+
+                tmdb_poster_path = result.get("poster_path")
+
+                if tmdb_poster_path:
+
+                    st.image(
+                        TMDB_IMAGE + tmdb_poster_path,
+                        use_container_width=True
                     )
 
                 else:
 
-                    st.success(
-                        "Movie not found locally. "
-                        "Here are the TMDB results."
-                    )
+                    st.markdown("🎬 **Poster unavailable**")
 
-                    st.caption(
-                        f"Found {len(tmdb_results)} TMDB result(s). "
-                        "Showing up to 6."
-                    )
+                tmdb_title = (
+                    result.get("title")
+                    or result.get("original_title")
+                    or "Untitled"
+                )
 
-                    tmdb_columns = st.columns(3)
+                st.markdown(f"**{tmdb_title}**")
 
-                    for result_index, result in enumerate(
-                        tmdb_results[:6]
-                    ):
+                release_date = (
+                    result.get("release_date")
+                    or "Release date unknown"
+                )
 
-                        with tmdb_columns[result_index % 3]:
+                st.caption(
+                    f"Release: {release_date} · "
+                    f"⭐ {result.get('vote_average', 'N/A')}/10"
+                )
 
-                            tmdb_poster_path = result.get("poster_path")
+                with st.expander("Movie details"):
 
-                            if tmdb_poster_path:
+                    details = get_tmdb_movie_details(result.get("id"))
 
-                                st.image(
-                                    TMDB_IMAGE + tmdb_poster_path,
-                                    use_container_width=True
-                                )
+                    if details:
 
-                            else:
+                        st.write(
+                            details.get("overview")
+                            or "No overview available."
+                        )
 
-                                st.markdown(
-                                    "🎬 **Poster unavailable**"
-                                )
+                        genre_names = [
+                            genre.get("name", "")
+                            for genre in details.get("genres", [])
+                            if genre.get("name")
+                        ]
 
-                            tmdb_title = (
-                                result.get("title")
-                                or result.get("original_title")
-                                or "Untitled"
+                        if genre_names:
+                            st.write("**Genres:** " + ", ".join(genre_names))
+
+                        if details.get("runtime"):
+                            st.write(
+                                f"**Runtime:** {details['runtime']} minutes"
                             )
 
-                            st.markdown(f"**{tmdb_title}**")
+                        if details.get("tagline"):
+                            st.write(f"**Tagline:** {details['tagline']}")
 
-                            release_date = (
-                                result.get("release_date")
-                                or "Release date unknown"
-                            )
+                    else:
 
-                            st.caption(
-                                f"Release: {release_date} · "
-                                f"⭐ {result.get('vote_average', 'N/A')}/10"
-                            )
+                        st.write(
+                            result.get("overview")
+                            or "No overview available."
+                        )
 
-                            with st.expander("Movie details"):
+                if st.button(
+                    "▶ Watch trailer",
+                    key=f"tmdb_trailer_{result.get('id')}_{result_index}",
+                    use_container_width=True
+                ):
 
-                                details = get_tmdb_movie_details(
-                                    result.get("id")
-                                )
+                    trailer_key = get_trailer(result.get("id"))
 
-                                if details:
-
-                                    st.write(
-                                        details.get("overview")
-                                        or "No overview available."
-                                    )
-
-                                    genre_names = [
-                                        genre.get("name", "")
-                                        for genre in details.get("genres", [])
-                                        if genre.get("name")
-                                    ]
-
-                                    if genre_names:
-
-                                        st.write(
-                                            "**Genres:** "
-                                            + ", ".join(genre_names)
-                                        )
-
-                                    if details.get("runtime"):
-
-                                        st.write(
-                                            f"**Runtime:** "
-                                            f"{details['runtime']} minutes"
-                                        )
-
-                                    if details.get("tagline"):
-
-                                        st.write(
-                                            f"**Tagline:** "
-                                            f"{details['tagline']}"
-                                        )
-
-                                else:
-
-                                    st.write(
-                                        result.get("overview")
-                                        or "No overview available."
-                                    )
-
-                            if st.button(
-                                "▶ Watch trailer",
-                                key=f"tmdb_trailer_{result.get('id')}_{result_index}",
-                                use_container_width=True
-                            ):
-
-                                trailer_key = get_trailer(
-                                    result.get("id")
-                                )
-
-                                if trailer_key:
-                                    show_trailer_dialog(
-                                        trailer_key,
-                                        tmdb_title
-                                    )
-                                else:
-                                    st.info(
-                                        "No YouTube trailer is available "
-                                        "for this movie on TMDB."
-                                    )
+                    if trailer_key:
+                        show_trailer_dialog(trailer_key, tmdb_title)
+                    else:
+                        st.warning(
+                            "No YouTube trailer is available "
+                            "for this movie on TMDB."
+                        )
 
 
 # --------------------------------------------------
